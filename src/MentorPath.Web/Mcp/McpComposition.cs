@@ -101,7 +101,7 @@ public static class McpComposition
         options.ServerInstructions =
             "MentorPath is a mentoring platform for backend (.NET) architecture. You act as the mentor who owns this workspace. " +
             "Tools read mentees, their profiles and progress, the catalog of topics and exercises, and roadmaps; write tools create topics, " +
-            "exercise drafts, roadmap drafts and private review drafts. Nothing you create is published: the mentor publishes in the UI. " +
+            "exercise drafts (you may edit or delete only drafts you created), topic text and preparation resources, roadmap drafts and private review drafts. Nothing you create is published: the mentor publishes exercises and roadmaps in the UI; the one exception is replace_topic_resources, which saves preparation resources live immediately. " +
             "Review context, submission history, stored attachments and draft operations require operator-enabled review access and current explicit mentee consent for the exact mentorship. " +
             "The review tools remain discoverable when access is disabled but refuse operations; never try another tool to bypass a disabled feature or revoked consent. " +
             "About mentees you see their onboarding answers and progress, never their e-mail or the mentor's private notes. " +

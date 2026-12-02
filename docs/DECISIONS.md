@@ -618,3 +618,17 @@ Decision:
 - Keep `AnonymizationReport` and its historical counters unchanged. The feature must remove consent, drafts and draft scores during anonymization, including repeat runs, and prove that cleanup independently; existing counters must not imply a count of the new records.
 
 Impact: additive operator-only contracts and serialization compatibility tests. Feature #101 populates both collections in export schema version 3, including revoked consent and partial unpublished drafts. This does not enable MCP disclosure or imply provider approval.
+
+
+## D-69 — MCP catalog authoring tools: update topic, replace resources, edit and delete agent drafts
+Status: Proposed (2026-12-02; scope confirmed by the mentor: resources saved by the agent, exercises published only in the UI)
+
+Context: D-64 let agents create topics and exercise drafts but not finish them. Filling a topic's description, "why it matters" and preparation resources, or fixing a draft, needed the UI, so a whole module could not be prepared by an agent.
+
+Decision:
+- Add four tools in `CatalogTools`, all calling existing `Contracts/` services with the caller's actor (no schema or Contracts change): `update_topic` (partial update through `ITopicService.UpdateAsync`, parent topic preserved), `replace_topic_resources` (whole ordered list through `ITopicResourceService.ReplaceAsync`, same validation as the UI), `update_exercise_draft` (partial update through `UpdateDraftAsync`; `CriterionIds` untouched) and `delete_exercise_draft` (`DeleteDraftAsync`).
+- Agents may edit or delete only exercises that are `Draft` and `Source = AI` (`catalog.not_agent_draft` otherwise), so published, archived and mentor-authored exercises stay out of reach. `update_exercise_draft` applies the same HTML rule as `CreateDraftAsync` for AI content.
+- Preparation resources have no draft state: `replace_topic_resources` is live for mentees immediately, like "Save resources" in the UI. This is the single deliberate exception to "nothing the agent creates is published" in D-64. The tool is annotated destructive and its description tells the agent to send the complete list. Exercises and roadmaps are still published only by the mentor in the UI; no `publish_*` tool exists.
+- Isolation tests cover a foreign mentor, a mentee and an unknown user for every new tool; the architecture test counts 25 tools.
+
+Impact: `CatalogTools`, result DTOs, server instructions, tests. Known limit: HTML in code blocks (generics such as `Task<T>`) is still rejected for AI content; relaxing it is a separate security decision.

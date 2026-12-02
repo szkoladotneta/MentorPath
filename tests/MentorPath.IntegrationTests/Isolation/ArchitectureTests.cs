@@ -59,7 +59,7 @@ public sealed class ArchitectureTests
                         || m.GetCustomAttribute<McpServerResourceAttribute>() is not null
                         || m.GetCustomAttribute<McpServerPromptAttribute>() is not null)
             .ToList();
-        methods.Count.ShouldBe(25, "21 tools, 2 resources, 2 prompts");
+        methods.Count.ShouldBe(29, "25 tools, 2 resources, 2 prompts");
         methods.ShouldAllBe(m => m.IsStatic, "entry points are static, so the SDK never constructs the classes and nothing can arrive through a constructor");
         methods.Select(m => m.DeclaringType!).Distinct().ShouldAllBe(t => t.GetConstructors().All(c => c.GetParameters().Length == 0));
         methods.Where(m => UnwrapTask(m.ReturnType) == typeof(object)).Select(m => m.Name)

@@ -218,6 +218,115 @@ public sealed class McpToolsTests(PostgresFixture db) : IntegrationTestBase(db)
         markdown.ShouldContain("Drafts (not assignable until published)");
     }
 
+    [Fact]
+    public async Task Catalog_authoring_tools_are_not_found_for_a_foreign_mentor_any_mentee_and_an_unknown_user()
+    {
+        var a = await Data.MentorAsync();
+        var b = await Data.MentorAsync();
+        var mentee = await Data.MenteeAsync(a);
+        var foreignMentee = await Data.MenteeAsync(b);
+        var topicId = await Data.TopicAsync(a, "Temat izolacji");
+        var draft = (await CatalogTools.CreateExerciseDraft(App.Get<IExerciseAuthoringService>(), new FixedActor(a.UserId), default,
+            topicId, ExerciseType.PracticalTask, "Zadanie", "Opis")).ExerciseId;
+
+        foreach (var foreign in new[] { new FixedActor(b.UserId), new FixedActor(mentee.UserId), new FixedActor(foreignMentee.UserId), new FixedActor(Guid.NewGuid()) })
+        {
+            await ShouldFail("catalog.not_found", () => CatalogTools.UpdateTopic(App.Get<ITopicService>(), foreign, default, topicId, title: "Przejęty"));
+            await ShouldFail("catalog.not_found", () => CatalogTools.ReplaceTopicResources(App.Get<ITopicResourceService>(), foreign, default, topicId,
+                [new("Tytuł", "https://example.com/a", TopicResourceKind.Article, null)]));
+            await ShouldFail("catalog.not_found", () => CatalogTools.UpdateExerciseDraft(App.Get<IExerciseAuthoringService>(), foreign, default, draft, title: "Przejęte"));
+            await ShouldFail("catalog.not_found", () => CatalogTools.DeleteExerciseDraft(App.Get<IExerciseAuthoringService>(), foreign, default, draft));
+        }
+
+        (await CatalogTools.GetTopic(App.Get<ITopicService>(), new FixedActor(a.UserId), default, topicId)).Title.ShouldBe("Temat izolacji");
+        (await CatalogTools.GetExercise(App.Get<IExerciseAuthoringService>(), new FixedActor(a.UserId), default, draft)).Content.Title.ShouldBe("Zadanie");
+    }
+
+    [Fact]
+    public async Task Update_topic_changes_only_the_passed_fields()
+    {
+        var a = await Data.MentorAsync();
+        var topicId = await Data.TopicAsync(a, "Stary tytuł");
+        var actor = new FixedActor(a.UserId);
+        var before = await CatalogTools.GetTopic(App.Get<ITopicService>(), actor, default, topicId);
+
+        await CatalogTools.UpdateTopic(App.Get<ITopicService>(), actor, default, topicId,
+            descriptionMarkdown: "Nowy opis", whyItMattersMarkdown: "Dlaczego");
+
+        var after = await CatalogTools.GetTopic(App.Get<ITopicService>(), actor, default, topicId);
+        after.DescriptionMarkdown.ShouldBe("Nowy opis");
+        after.WhyItMattersMarkdown.ShouldBe("Dlaczego");
+        after.Title.ShouldBe(before.Title);
+        after.Slug.ShouldBe(before.Slug);
+        after.Category.ShouldBe(before.Category);
+        after.Difficulty.ShouldBe(before.Difficulty);
+        after.LearningObjectivesMarkdown.ShouldBe(before.LearningObjectivesMarkdown);
+        after.ParentTopicId.ShouldBe(before.ParentTopicId);
+    }
+
+    [Fact]
+    public async Task Replace_topic_resources_replaces_the_whole_ordered_list()
+    {
+        var a = await Data.MentorAsync();
+        var topicId = await Data.TopicAsync(a, "Temat z materiałami");
+        var actor = new FixedActor(a.UserId);
+        var resources = App.Get<ITopicResourceService>();
+
+        var first = await CatalogTools.ReplaceTopicResources(resources, actor, default, topicId,
+        [
+            new("Pierwszy", "https://example.com/1", TopicResourceKind.Article, "Opis"),
+            new("Drugi", "https://example.com/2", TopicResourceKind.Video, null),
+        ]);
+        first.Count.ShouldBe(2);
+
+        await CatalogTools.ReplaceTopicResources(resources, actor, default, topicId,
+            [new("Jedyny", "https://example.com/3", TopicResourceKind.Article, null)]);
+
+        var stored = await CatalogTools.GetTopicResources(resources, actor, default, topicId);
+        stored.Select(r => r.Title).ShouldBe(["Jedyny"]);
+
+        await ShouldFail("catalog.invalid_resources", () => CatalogTools.ReplaceTopicResources(resources, actor, default, topicId,
+            [new("Zły adres", "http://example.com/insecure", TopicResourceKind.Article, null)]));
+        (await CatalogTools.GetTopicResources(resources, actor, default, topicId)).Select(r => r.Title).ShouldBe(["Jedyny"]);
+    }
+
+    [Fact]
+    public async Task Agents_edit_and_delete_only_their_own_unpublished_drafts()
+    {
+        var a = await Data.MentorAsync();
+        var topicId = await Data.TopicAsync(a, "Temat szkiców");
+        var actor = new FixedActor(a.UserId);
+        var exercises = App.Get<IExerciseAuthoringService>();
+
+        var agentDraft = (await CatalogTools.CreateExerciseDraft(exercises, actor, default, topicId, ExerciseType.QuizSingleChoice, "Quiz", "Scenariusz",
+            explanationMarkdown: "Wyjaśnienie", estimatedMinutes: 10,
+            quizOptions: [new("Tak", true, "Dobrze"), new("Nie", false, "Źle")])).ExerciseId;
+
+        await CatalogTools.UpdateExerciseDraft(exercises, actor, default, agentDraft, title: "Quiz v2", mentorGuideMarkdown: "Guide");
+        var updated = (await CatalogTools.GetExercise(exercises, actor, default, agentDraft));
+        updated.Content.Title.ShouldBe("Quiz v2");
+        updated.Content.MentorGuideMarkdown.ShouldBe("Guide");
+        updated.Content.ScenarioMarkdown.ShouldBe("Scenariusz");
+        updated.Content.EstimatedMinutes.ShouldBe(10);
+        updated.Content.QuizOptions.Count.ShouldBe(2);
+        updated.Source.ShouldBe(ExerciseSource.AI);
+        updated.Status.ShouldBe(ExerciseStatus.Draft);
+
+        await ShouldFail("catalog.html_not_allowed", () => CatalogTools.UpdateExerciseDraft(exercises, actor, default, agentDraft, scenarioMarkdown: "<script>x</script>"));
+
+        var mentorDraft = (await exercises.CreateDraftAsync(a.UserId,
+            new(topicId, ExerciseType.PracticalTask, TestDataBuilder.ValidContent(ExerciseType.PracticalTask)), default)).ShouldSucceed();
+        await ShouldFail("catalog.not_agent_draft", () => CatalogTools.UpdateExerciseDraft(exercises, actor, default, mentorDraft, title: "Zmiana"));
+        await ShouldFail("catalog.not_agent_draft", () => CatalogTools.DeleteExerciseDraft(exercises, actor, default, mentorDraft));
+
+        var published = await Data.PublishedExerciseAsync(a, topicId, ExerciseType.PracticalTask);
+        await ShouldFail("catalog.not_agent_draft", () => CatalogTools.UpdateExerciseDraft(exercises, actor, default, published, title: "Zmiana"));
+        await ShouldFail("catalog.not_agent_draft", () => CatalogTools.DeleteExerciseDraft(exercises, actor, default, published));
+
+        await CatalogTools.DeleteExerciseDraft(exercises, actor, default, agentDraft);
+        await ShouldFail("catalog.not_found", () => CatalogTools.GetExercise(exercises, actor, default, agentDraft));
+    }
+
     private static async Task ShouldFail(string code, Func<Task> call, [CallerArgumentExpression(nameof(call))] string? expression = null)
     {
         var ex = await Should.ThrowAsync<McpException>(call, expression);
