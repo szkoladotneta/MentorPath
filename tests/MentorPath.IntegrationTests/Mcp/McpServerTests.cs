@@ -25,7 +25,8 @@ public sealed class McpServerTests
             "get_review_context", "get_submission_history", "read_submission_attachment", "get_review_draft"];
 
     private static readonly string[] WriteTools =
-        ["create_topic", "create_exercise_draft", "create_roadmap", "add_roadmap_topic", "assign_exercise", "reorder_roadmap_topics", "save_review_draft"];
+        ["create_topic", "create_exercise_draft", "create_roadmap", "add_roadmap_topic", "assign_exercise", "reorder_roadmap_topics", "save_review_draft",
+            "update_topic", "replace_topic_resources", "update_exercise_draft", "delete_exercise_draft"];
 
     private static ServiceProvider BuildServer()
     {

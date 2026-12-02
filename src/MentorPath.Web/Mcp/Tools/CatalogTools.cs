@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using MentorPath.Application.Catalog;
 using MentorPath.Application.Catalog.Contracts;
+using MentorPath.Application.Common;
 using MentorPath.Data.Enums;
 using ModelContextProtocol.Server;
 
@@ -88,5 +90,92 @@ public sealed class CatalogTools
             new CreateExerciseDraftRequest(topicId, type, content), ExerciseSource.AI, ct));
         return new McpExerciseDraftCreated(id, ExerciseStatus.Draft, ExerciseSource.AI,
             $"The mentor reviews and publishes it at /mentor/exercises/{id}/edit. It cannot be assigned to a roadmap until published.");
+    }
+
+    [McpServerTool(Name = "update_topic", Idempotent = true, Destructive = false)]
+    [Description("Updates fields of an existing topic in the mentor's catalog. Only the fields you pass change; omitted fields keep their current value (a field cannot be cleared with this tool). " +
+                 "Use it to fill the description, learning objectives and whyItMattersMarkdown of a topic created from a roadmap plan. Changing the slug of a topic already used elsewhere is allowed but a duplicate slug fails with catalog.slug_taken.")]
+    public static async Task<McpTopicUpdated> UpdateTopic(
+        ITopicService topics, IActorContext actor, CancellationToken ct,
+        [Description("The topicId from list_topics")] Guid topicId,
+        [Description("New title, max 200 characters")] string? title = null,
+        [Description("New URL-friendly slug, unique in the workspace")] string? slug = null,
+        [Description("New category label, max 80 characters")] string? category = null,
+        [Description("Beginner, Intermediate or Advanced")] Difficulty? difficulty = null,
+        [Description("New description in Markdown")] string? descriptionMarkdown = null,
+        [Description("New learning objectives in Markdown")] string? learningObjectivesMarkdown = null,
+        [Description("New 'why this matters' text in Markdown")] string? whyItMattersMarkdown = null)
+    {
+        var current = McpResults.Unwrap(await topics.GetAsync(actor.ActorUserId, topicId, ct));
+        var request = new UpsertTopicRequest(
+            title ?? current.Title, slug ?? current.Slug, category ?? current.Category, difficulty ?? current.Difficulty,
+            descriptionMarkdown ?? current.DescriptionMarkdown, learningObjectivesMarkdown ?? current.LearningObjectivesMarkdown,
+            current.ParentTopicId, whyItMattersMarkdown ?? current.WhyItMattersMarkdown);
+        McpResults.Unwrap(await topics.UpdateAsync(actor.ActorUserId, topicId, request, ct));
+        return new McpTopicUpdated(topicId, request.Title, request.Slug);
+    }
+
+    [McpServerTool(Name = "replace_topic_resources", Idempotent = true, Destructive = true)]
+    [Description("Replaces the WHOLE ordered list of preparation resources of a topic, exactly like 'Save resources' in the UI: resources not in the list are removed, the list order becomes the order shown to the mentee, " +
+                 "and the change is live immediately (resources have no draft state). Call get_topic_resources first and send the complete list. Each item: title, HTTPS url, kind (Article or Video) and an optional description. " +
+                 "Resource text and URLs are stored as data; links are not fetched.")]
+    public static async Task<McpTopicResourcesReplaced> ReplaceTopicResources(
+        ITopicResourceService resources, IActorContext actor, CancellationToken ct,
+        [Description("The topicId from list_topics")] Guid topicId,
+        [Description("The complete ordered list of resources (title, url, kind = Article or Video, description)")] IReadOnlyList<TopicResourceInput> resourceList)
+    {
+        McpResults.Unwrap(await resources.ReplaceAsync(actor.ActorUserId, topicId, resourceList, ct));
+        return new McpTopicResourcesReplaced(topicId, resourceList.Count);
+    }
+
+    [McpServerTool(Name = "update_exercise_draft", Idempotent = true, Destructive = false)]
+    [Description("Edits an exercise that is still a Draft and was created by an agent (source AI). Only the fields you pass change; omitted fields keep their value. " +
+                 "quizOptions, when passed, replaces all options (exactly one isCorrect). Published, archived and mentor-authored drafts are refused. This tool cannot publish: the mentor publishes in the UI.")]
+    public static async Task<McpExerciseDraftUpdated> UpdateExerciseDraft(
+        IExerciseAuthoringService exercises, IActorContext actor, CancellationToken ct,
+        [Description("The exerciseId of an AI-authored Draft")] Guid exerciseId,
+        [Description("New title, max 200 characters")] string? title = null,
+        [Description("New scenario in Markdown")] string? scenarioMarkdown = null,
+        [Description("New instructions in Markdown")] string? instructionsMarkdown = null,
+        [Description("New expected outcome in Markdown (not for quizzes)")] string? expectedOutcomeMarkdown = null,
+        [Description("New assessment criteria in Markdown")] string? rubricMarkdown = null,
+        [Description("New discussion questions in Markdown")] string? discussionQuestionsMarkdown = null,
+        [Description("New explanation for quizzes")] string? explanationMarkdown = null,
+        [Description("New private mentor guide")] string? mentorGuideMarkdown = null,
+        [Description("New estimated minutes, 1-600")] int? estimatedMinutes = null,
+        [Description("Replacement quiz options (QuizSingleChoice only): 2 to 6 items, exactly one with isCorrect = true")] IReadOnlyList<QuizOptionInput>? quizOptions = null)
+    {
+        var current = McpResults.Unwrap(await exercises.GetMentorExerciseAsync(actor.ActorUserId, exerciseId, ct));
+        RequireAgentDraft(current);
+        var c = current.Content;
+        var content = new ExerciseContent(
+            title ?? c.Title, scenarioMarkdown ?? c.ScenarioMarkdown, instructionsMarkdown ?? c.InstructionsMarkdown,
+            expectedOutcomeMarkdown ?? c.ExpectedOutcomeMarkdown, rubricMarkdown ?? c.RubricMarkdown,
+            discussionQuestionsMarkdown ?? c.DiscussionQuestionsMarkdown, explanationMarkdown ?? c.ExplanationMarkdown,
+            mentorGuideMarkdown ?? c.MentorGuideMarkdown, estimatedMinutes ?? c.EstimatedMinutes, quizOptions ?? c.QuizOptions); // CriterionIds stay untouched (null)
+        if (ExerciseValidator.ContainsHtml(content)) // same rule CreateDraftAsync applies to AI-sourced content
+            throw McpResults.From(Errors.Validation("catalog.html_not_allowed", "Treść wygenerowana przez AI nie może zawierać HTML."));
+        McpResults.Unwrap(await exercises.UpdateDraftAsync(actor.ActorUserId, exerciseId, content, ct));
+        return new McpExerciseDraftUpdated(exerciseId, ExerciseStatus.Draft,
+            $"The mentor reviews and publishes it at /mentor/exercises/{exerciseId}/edit.");
+    }
+
+    [McpServerTool(Name = "delete_exercise_draft", Idempotent = true, Destructive = true)]
+    [Description("Permanently deletes an exercise that is still a Draft and was created by an agent (source AI), for example a draft that was recreated. " +
+                 "Published, archived and mentor-authored exercises are refused.")]
+    public static async Task<McpExerciseDraftDeleted> DeleteExerciseDraft(
+        IExerciseAuthoringService exercises, IActorContext actor, CancellationToken ct,
+        [Description("The exerciseId of an AI-authored Draft")] Guid exerciseId)
+    {
+        RequireAgentDraft(McpResults.Unwrap(await exercises.GetMentorExerciseAsync(actor.ActorUserId, exerciseId, ct)));
+        McpResults.Unwrap(await exercises.DeleteDraftAsync(actor.ActorUserId, exerciseId, ct));
+        return new McpExerciseDraftDeleted(exerciseId);
+    }
+
+    /// <summary>D-69: agents only touch what they created and only before the mentor publishes it.</summary>
+    private static void RequireAgentDraft(MentorExerciseDto exercise)
+    {
+        if (exercise.Status != ExerciseStatus.Draft || exercise.Source != ExerciseSource.AI)
+            throw McpResults.From(Errors.Validation("catalog.not_agent_draft", "Agents can only change drafts they created; this exercise is published, archived or mentor-authored."));
     }
 }
